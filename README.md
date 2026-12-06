@@ -15,19 +15,28 @@ The AllThePlaces data downloads are released under the [CC0 1.0 public domain wa
 
 ## Run it
 
-Requires Python 3.10–3.14. Everything installs into a project-local virtual environment.
+Requires Python 3.11–3.14 and Poetry 2.x. Dependencies are declared in
+`pyproject.toml` and pinned in `poetry.lock`.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+poetry --no-plugins config virtualenvs.in-project true --local
+poetry --no-plugins install
+poetry --no-plugins run dbt deps --profiles-dir .
 
-.venv/bin/python scripts/load_raw.py   # download history + stats for 4 pinned runs into DuckDB
-.venv/bin/dbt build                    # models and tests
-.venv/bin/dbt source freshness
-.venv/bin/dbt docs generate && .venv/bin/dbt docs serve
+poetry --no-plugins run python scripts/load_raw.py   # download history + stats for 4 pinned runs into DuckDB
+poetry --no-plugins run dbt build --profiles-dir .    # models and tests
+poetry --no-plugins run dbt docs generate --profiles-dir . && poetry --no-plugins run dbt docs serve --profiles-dir .
 ```
 
-Run dbt from the repo root, where `profiles.yml` lives. The warehouse is the local file `atp_spider_health.duckdb`.
+Run these commands from the repo root, where `profiles.yml` lives. Poetry uses
+the project-local `.venv/`; `--no-plugins` disables optional Poetry plugins for
+these commands. The generated `poetry.toml` contains the local environment
+preference and does not need to be committed. The warehouse is the local file
+`atp_spider_health.duckdb`.
+
+dbt packages are declared in `packages.yml` and pinned in `package-lock.yml`.
+The dbt-utils package supplies the composite-key test. Commit both lockfiles;
+the installed `.venv/` and `dbt_packages/` directories are ignored.
 
 The loader picks the 4 most recent runs that have stats, up to and including `2026-10-17-13-32-31`, so the sample doesn't change as new runs are published. Use `--runs` and `--through-run` to load a different window, and `--refresh-history` to re-download `history.json`. Downloads are cached in `data/raw/`.
 
