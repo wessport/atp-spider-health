@@ -2,7 +2,7 @@
 
 A small dbt + DuckDB project that asks: **which AllThePlaces spiders are healthy enough to trust?**
 
-[AllThePlaces](https://www.alltheplaces.xyz/) runs thousands of web scrapers ("spiders") roughly once a week. Each one collects store and office locations for a single brand. This project loads the public run history and per-spider stats, tracks how each spider's output changes from run to run, and flags spiders that return nothing, log errors, or suddenly drop features.
+[AllThePlaces](https://www.alltheplaces.xyz/) runs thousands of web scrapers ("spiders") roughly once a week. Each one collects store and office locations for a single brand. This project currently loads and stages the public run history and per-spider stats, with tests for source integrity and spider-run uniqueness. Tracking output changes and assigning spider health statuses are planned in the roadmap below.
 
 ## Data source and license
 
@@ -48,13 +48,18 @@ sources (raw schema, written by scripts/load_raw.py)
   atp.spider_run_stats     one row per spider per sampled run
 staging (views)
   stg_runs                 one row per run                       key: run_id
+  stg_spider_run_stats     one row per spider per run            key: (run_id, spider)
 ```
 
-Source tests cover `unique` and `not_null` on `runs.run_id` and a `relationships` test from spider stats to runs. Source freshness is checked on `atp.runs.start_time`.
+Five source tests cover `unique` and `not_null` on `runs.run_id`, `not_null` on
+the spider stats' `run_id` and `spider`, and a `relationships` test from spider
+stats to runs. A sixth test uses dbt-utils `unique_combination_of_columns` to
+check `(run_id, spider)` in `stg_spider_run_stats`. Source freshness checks are
+not currently configured.
 
 ## Roadmap
 
-- `stg_spider_run_stats`: one row per spider per run, with a stable `(run_id, spider)` key.
+- Completed: `stg_runs` and `stg_spider_run_stats` staging views, source integrity tests, and a composite-key test on `(run_id, spider)`.
 - `int_spider_run_deltas`: change in features since each spider's prior run, plus zero-feature and error flags.
 - `fct_spider_runs`: an incremental fact with a per-run health status.
 - `mart_spider_health`: the latest status per spider.

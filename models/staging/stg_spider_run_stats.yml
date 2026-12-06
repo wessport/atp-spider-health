@@ -1,0 +1,9 @@
+version: 2
+
+models:
+  - name: stg_spider_run_stats
+    description: "Grain: one row per spider per run"
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [run_id, spider]
