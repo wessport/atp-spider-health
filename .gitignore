@@ -229,3 +229,4 @@ data/raw/
 *.duckdb.wal
 .user.yml
 .amp/in/
+dbt_internal_packages/
