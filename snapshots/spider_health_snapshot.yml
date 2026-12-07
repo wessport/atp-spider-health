@@ -1,0 +1,10 @@
+version: 2
+
+snapshots:
+  - name: spider_health_snapshot
+    relation: ref('mart_spider_health')
+    config:
+      strategy: check
+      unique_key: spider
+      check_cols: [health_status]
+      schema: snapshots
