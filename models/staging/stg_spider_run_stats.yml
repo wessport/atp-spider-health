@@ -7,3 +7,16 @@ models:
       - dbt_utils.unique_combination_of_columns:
           arguments:
             combination_of_columns: [run_id, spider]
+    columns:
+      - name: feature_count
+        description: Number of features reported by this spider for this run.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+      - name: error_count
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
