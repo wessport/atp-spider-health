@@ -2,56 +2,125 @@
 
 A small dbt + DuckDB project that asks: **which AllThePlaces spiders are healthy enough to trust?**
 
-[AllThePlaces](https://www.alltheplaces.xyz/) runs thousands of web scrapers ("spiders") roughly once a week. Each one collects store and office locations for a single brand. This project loads the public run history and per-spider stats, tracks how each spider's output changes from run to run, and flags spiders that return nothing, log errors, or suddenly drop features.
+[AllThePlaces](https://www.alltheplaces.xyz/) runs thousands of web scrapers ("spiders") roughly once a week. Each one collects store and office locations for a single brand. This project loads public run history and per-spider stats, calculates output changes, assigns per-run health statuses, and snapshots observed status transitions. 
 
-## Data source and license
-
-All data comes from the public AllThePlaces project:
-
-- Run history: <https://data.alltheplaces.xyz/runs/history.json>
-- Per-run spider stats: each run's `stats_url` (`.../runs/<run_id>/stats/_results.json`)
-
-The AllThePlaces data downloads are released under the [CC0 1.0 public domain waiver](https://creativecommons.org/publicdomain/zero/1.0/). The spider software that produces them is [MIT licensed](https://github.com/alltheplaces/alltheplaces). CC0 doesn't require attribution, but credit goes to the [AllThePlaces contributors](https://github.com/alltheplaces/alltheplaces). This project only reads their published outputs and isn't affiliated with AllThePlaces.
+These statuses help monitor the overall health of the project.
 
 ## Run it
 
-Requires Python 3.10–3.14. Everything installs into a project-local virtual environment.
+Requires Python 3.11–3.14 and Poetry 2.x. Run from the repository root:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+poetry --no-plugins config virtualenvs.in-project true --local
+poetry --no-plugins install
+poetry --no-plugins run dbt deps --profiles-dir .
 
-.venv/bin/python scripts/load_raw.py   # download history + stats for 4 pinned runs into DuckDB
-.venv/bin/dbt build                    # models and tests
-.venv/bin/dbt source freshness
-.venv/bin/dbt docs generate && .venv/bin/dbt docs serve
+poetry --no-plugins run python scripts/load_raw.py \
+  --runs 6 --through-run 2026-10-31-13-32-34
+poetry --no-plugins run dbt build --profiles-dir .    # models, tests, and snapshot
+poetry --no-plugins run dbt docs generate --profiles-dir . && poetry --no-plugins run dbt docs serve --profiles-dir .
 ```
 
-Run dbt from the repo root, where `profiles.yml` lives. The warehouse is the local file `atp_spider_health.duckdb`.
+The warehouse is `atp_spider_health.duckdb`; connection settings are in `profiles.yml`.
 
-The loader picks the 4 most recent runs that have stats, up to and including `2026-10-17-13-32-31`, so the sample doesn't change as new runs are published. Use `--runs` and `--through-run` to load a different window, and `--refresh-history` to re-download `history.json`. Downloads are cached in `data/raw/`.
+The loader caches downloads in `data/raw/` and **replaces** the raw tables. Keep earlier runs in the sample when extending the window so prior-observation calculations remain available.
 
 ## Model layout
 
+| Model | Purpose |
+| --- | --- |
+| `stg_runs` | Standardized run history from `raw.runs` |
+| `stg_spider_run_stats` | Standardized observations from `raw.spider_run_stats` |
+| `int_spider_run_deltas` | Previous available feature count, delta, and flags per spider |
+| `fct_spider_runs` | Incremental table of per-run health statuses |
+| `mart_spider_health` | View of each spider's latest available observation |
+| `spider_health_snapshot` | Observed status versions in `main_snapshots` |
+
+### Model lineage
+
+Arrows show data dependencies; boxes list selected columns and inherited fields.
+
+```text
+          raw.runs                           raw.spider_run_stats
+                │                                      │
+                ▼                                      ▼
+┌──────────────────────────────┐       ┌──────────────────────────────┐
+│ stg_runs                     │       │ stg_spider_run_stats         │
+├──────────────────────────────┤       ├──────────────────────────────┤
+│ run_id                       │       │ run_id, spider               │
+│ run_started_at               │       │ feature_count                │
+│ reported_spider_count        │       │ error_count                  │
+│ reported_feature_count       │       │ elapsed_seconds              │
+└───────────────┬──────────────┘       └───────────────┬──────────────┘
+                └──────────────────┬───────────────────┘
+                                   ▼
+                   ┌──────────────────────────────┐
+                   │ int_spider_run_deltas        │
+                   ├──────────────────────────────┤
+                   │ All staging stats columns    │
+                   │ + run_started_at             │
+                   │ + previous_feature_count     │
+                   │ + feature_delta              │
+                   │ + has_zero_features          │
+                   │ + has_errors                 │
+                   └───────────────┬──────────────┘
+                                   ▼
+                   ┌──────────────────────────────┐
+                   │ fct_spider_runs              │
+                   ├──────────────────────────────┤
+                   │ All intermediate columns     │
+                   │ + health_status              │
+                   └───────────────┬──────────────┘
+                                   ▼
+                   ┌──────────────────────────────┐
+                   │ mart_spider_health           │
+                   ├──────────────────────────────┤
+                   │ All fact columns             │
+                   │ Latest row per spider        │
+                   └───────────────┬──────────────┘
+                                   ▼
+                   ┌──────────────────────────────┐
+                   │ spider_health_snapshot       │
+                   ├──────────────────────────────┤
+                   │ Captured mart columns        │
+                   │ + dbt_scd_id                 │
+                   │ + dbt_updated_at             │
+                   │ + dbt_valid_from             │
+                   │ + dbt_valid_to               │
+                   └──────────────────────────────┘
 ```
-sources (raw schema, written by scripts/load_raw.py)
-  atp.runs                 one row per run in history.json
-  atp.spider_run_stats     one row per spider per sampled run
-staging (views)
-  stg_runs                 one row per run                       key: run_id
+
+### Health-status policy
+
+`fct_spider_runs` assigns the first matching status in this order:
+
+1. `zero_features`: feature count is zero.
+2. `errors`: error count is greater than zero.
+3. `large_drop`: the previous feature count is positive and the current count is less than half of it (a drop strictly greater than 50%).
+4. `no_baseline`: no previous feature count is available.
+5. `healthy`: none of the preceding conditions matched.
+
+Baselines use each spider's previous available observation. The mart retains its latest observation even when the spider is absent from the newest run.
+
+### Incremental builds and snapshots
+
+Normal builds reprocess the latest stored run timestamp and load newer observations. For older corrections or backfills, rebuild from the currently loaded data:
+
+```sh
+poetry --no-plugins run dbt build --full-refresh --profiles-dir .
 ```
 
-Source tests cover `unique` and `not_null` on `runs.run_id` and a `relationships` test from spider stats to runs. Source freshness is checked on `atp.runs.start_time`.
+Snapshots capture changes in `health_status` per spider. Each version retains the values captured at that time; validity timestamps record when dbt observed the change, not the ATP run date.
 
-## Roadmap
+## Validation
 
-- `stg_spider_run_stats`: one row per spider per run, with a stable `(run_id, spider)` key.
-- `int_spider_run_deltas`: change in features since each spider's prior run, plus zero-feature and error flags.
-- `fct_spider_runs`: an incremental fact with a per-run health status.
-- `mart_spider_health`: the latest status per spider.
-- A snapshot of spider status over time.
-- Tests for non-negative counts, accepted status values, and a reconciliation test comparing `history.json` totals with summed stats. They don't match today: for run `2026-10-17-13-32-31`, `history.json` reports 5,704 spiders and 43,357,385 lines, but the stats sum to 5,675 spiders and 43,121,659 features.
-- Optional: attribute completeness per spider from each run's Parquet output (`parquet_url`, ~3 GB per run).
+Eleven tests cover source keys and relationships, spider-run uniqueness, nonnegative counts, non-null/accepted statuses, and summary-to-stats reconciliation.
+
+Reconciliation uses warning severity because [published history totals](https://data.alltheplaces.xyz/runs/history.json) differ from detailed spider stats in the sample. Other test failures block the build.
+
+## Data source and license
+
+Public inputs: [run history](https://data.alltheplaces.xyz/runs/history.json) and each run's `stats_url` (`.../runs/<run_id>/stats/_results.json`). AllThePlaces data is [CC0](https://creativecommons.org/publicdomain/zero/1.0/); its [spider software](https://github.com/alltheplaces/alltheplaces) is MIT licensed. Credit goes to the AllThePlaces contributors. This project is not affiliated with AllThePlaces.
 
 ## License
 

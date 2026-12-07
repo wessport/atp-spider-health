@@ -1,0 +1,16 @@
+version: 2
+
+models:
+  - name: fct_spider_runs
+    columns:
+      - name: health_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - zero_features
+                  - errors
+                  - large_drop
+                  - no_baseline
+                  - healthy

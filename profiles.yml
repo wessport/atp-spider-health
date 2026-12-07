@@ -1,5 +1,3 @@
-# Local-only DuckDB profile; no credentials. dbt reads profiles.yml from the
-# current directory, so run dbt from the repo root.
 atp_spider_health:
   target: dev
   outputs:
